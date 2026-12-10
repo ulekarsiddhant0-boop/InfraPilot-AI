@@ -1,0 +1,33 @@
+services:
+  app:
+    build: .
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgresql://infrapilot:${POSTGRES_PASSWORD:-infrapilot-local}@db:5432/infrapilot
+    ports:
+      - "127.0.0.1:${INFRAPILOT_LOCAL_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: infrapilot
+      POSTGRES_USER: infrapilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infrapilot-local}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infrapilot -d infrapilot"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:

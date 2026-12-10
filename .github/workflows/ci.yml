@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Lint and compile
+        run: |
+          python -m pip install ruff==0.17.6 pip-audit==2.10.1
+          python -m ruff check --select F infrapilot tests benchmarks
+          python -m compileall -q infrapilot tests benchmarks
+          for file in static/*.js; do node --input-type=module --check < "$file"; done
+      - name: Test with SQLite
+        run: python -m unittest discover -s tests -v
+      - name: Scan runtime dependencies
+        run: python -m pip_audit --strict -r requirements.txt
+      - name: Evaluate held-out investigations
+        run: python -m benchmarks.evaluate
+      - name: Build and smoke test container
+        run: |
+          docker compose config --quiet
+          docker build --tag infrapilot:ci .
+          docker run --detach --name infrapilot-build-smoke --publish 127.0.0.1:8080:8080 infrapilot:ci
+          trap 'docker logs infrapilot-build-smoke; docker rm -f infrapilot-build-smoke' EXIT
+          curl --fail --show-error --retry 12 --retry-delay 1 --retry-all-errors --max-time 5 http://127.0.0.1:8080/healthz
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: infrapilot_test
+          POSTGRES_USER: infrapilot
+          POSTGRES_PASSWORD: local-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U infrapilot -d infrapilot_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Test with PostgreSQL
+        env:
+          INFRAPILOT_TEST_DATABASE_URL: postgresql://infrapilot:local-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/infrapilot_test
+        run: python -m unittest discover -s tests -p test_http.py -v

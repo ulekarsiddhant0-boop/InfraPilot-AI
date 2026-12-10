@@ -1,0 +1,2 @@
+# Optional for the local SQLite run. Required by hosted PostgreSQL deployments.
+psycopg[binary]==3.3.10
