@@ -90,6 +90,26 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(self.deliver(event), {"received": True})
         self.assertEqual(self.state(), ("growth", 1, ["billing.plan_changed"]))
 
+    def test_checkout_reservation_blocks_second_plan_and_active_subscription_uses_portal(self):
+        session = {"workspace_id": WORKSPACE, "email": "owner@example.test", "plan": "starter"}
+        origin = "https://infrapilot.example.test"
+        with patch("infrapilot.billing._stripe_link", return_value={"url": "https://checkout.stripe.com/test"}) as stripe_link:
+            billing.checkout_session(self.db, session, {"plan": "growth"}, origin)
+            billing.checkout_session(self.db, session, {"plan": "growth"}, origin)
+            self.assertEqual(stripe_link.call_args_list[0].args[3], stripe_link.call_args_list[1].args[3])
+        with self.assertRaisesRegex(ApiError, "another plan"):
+            billing.checkout_session(self.db, session, {"plan": "business"}, origin)
+        event = self.checkout_event()
+        event["data"]["object"]["customer"] = "cus_test_workspace"
+        self.deliver(event)
+        with self.assertRaisesRegex(ApiError, "Manage test subscription"):
+            billing.checkout_session(self.db, session, {"plan": "business"}, origin)
+        with patch("infrapilot.billing._stripe_link", return_value={"url": "https://billing.stripe.com/test"}) as stripe_link:
+            billing.portal_session(self.db, session, origin)
+            stripe_link.assert_called_once_with("billing_portal/sessions", {
+                "customer": "cus_test_workspace", "return_url": origin + "/#billing",
+            }, "billing.stripe.com")
+
     def test_downgrade_and_deleted_subscription_ignore_stale_updates(self):
         self.deliver(self.checkout_event(plan="business"))
         updated = "customer.subscription.updated"

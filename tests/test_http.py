@@ -167,6 +167,60 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(sum(result["accepted"] for result in results), 1)
         self.assertEqual(sum(result["duplicates"] for result in results), 3)
 
+    def test_observed_telemetry_worker_deduplicates_and_blocks_recovery(self):
+        owner = Client(self.url)
+        self.signup(owner, "telemetry", "Telemetry Tenant")
+        service = "orders-http"
+        self.assert_success(owner.request("/api/services", "POST", {"id": service, "name": "Order Intake"}))
+        key = self.assert_success(owner.request("/api/keys", "POST", {}))["key"]
+        sender = Client(self.url)
+        authorization = {"Authorization": f"Bearer {key}"}
+        initial_data = self.assert_success(owner.request("/api/overview"))
+        processed_start = initial_data["usage"]["processed_events"]
+
+        def metric_batch(label):
+            now = time.time_ns() // 1_000_000
+            return [
+                {"id": f"{label}-{name}-{i}", "service": service, "ts": now - i * 1000,
+                 "kind": "metric", "name": name, "value": value}
+                for i in range(7)
+                for name, value in (("error_rate", .22), ("latency_ms", 530))
+            ]
+
+        def overview_after(processed):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                data = self.assert_success(owner.request("/api/overview"))
+                if data["usage"]["processed_events"] >= processed:
+                    return data
+                time.sleep(.1)
+            self.fail(f"The worker did not process {processed} total workspace events")
+
+        events = metric_batch("first-burst")
+        events.append({"id": "redaction-log", "service": service, "ts": time.time_ns() // 1_000_000,
+                       "kind": "log", "name": "request-error", "level": "error",
+                       "message": "Order unavailable password=sample-fixture-secret"})
+        first = self.assert_success(sender.request("/api/ingest", "POST", {"events": events}, authorization))
+        self.assertEqual(first["accepted"], len(events))
+        overview = overview_after(processed_start + len(events))
+        self.assertEqual(len(overview["incidents"]), 1)
+        incident = overview["incidents"][0]
+        self.assertEqual((incident["source"], incident["status"]), ("observed", "needs_review"))
+        path = f"/api/incidents/{incident['id']}"
+        detail = self.assert_success(owner.request(path))
+        self.assertEqual(detail["causes"][0]["service"], service)
+        self.assert_denied(owner.request(path + "/approve", "POST", {}), 403)
+        logs = self.assert_success(owner.request(f"/api/events?service={service}&kind=log"))["events"]
+        self.assertEqual(logs[0]["message"], "Order unavailable password=[redacted]")
+
+        repeat = metric_batch("second-burst")
+        second = self.assert_success(sender.request("/api/ingest", "POST", {"events": repeat}, authorization))
+        self.assertEqual(second["accepted"], len(repeat))
+        deduplicated = overview_after(processed_start + len(events) + len(repeat))
+        self.assertEqual([item["id"] for item in deduplicated["incidents"]], [incident["id"]])
+        closed = self.assert_success(owner.request(path + "/close", "POST", {}))
+        self.assertEqual(closed["status"], "resolved")
+
     def test_signed_stripe_webhook_plan_updates_and_replay(self):
         owner = Client(self.url)
         self.signup(owner, "billing", "Billing Tenant")

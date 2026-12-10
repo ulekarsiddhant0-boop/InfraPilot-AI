@@ -34,6 +34,8 @@ The default investigation path runs offline. To enable provider ranking for appl
 
 Stripe checkout is optional and uses a test-mode secret key. Configure a test recurring price for each plan and the three `STRIPE_PRICE_*` variables. Configure the public `/api/billing/webhook` endpoint for `checkout.session.completed`, `customer.subscription.updated`, and `customer.subscription.deleted`. Enter the webhook signing secret as `STRIPE_WEBHOOK_SECRET`. Configure the public origin before exercising checkout. The billing screen offers test Checkout when the service has all required Stripe credentials.
 
+In the Stripe test environment, configure the Customer Portal with subscription updates and cancellation enabled. Add the three test product prices to the portal's list of allowed options. After a signed successful checkout records the customer, the workspace billing screen can open the Stripe portal. Use the hosted test workflow to verify that subsequent update and cancellation webhooks update the workspace plan. Local automated tests exercise signed webhook handling with fixture events. [Stripe Customer Portal configuration](https://docs.stripe.com/customer-management/configure-portal)
+
 ## Verification and state retention
 
 1. Request `/healthz` over the deployed HTTPS URL and open the landing page in a browser.
